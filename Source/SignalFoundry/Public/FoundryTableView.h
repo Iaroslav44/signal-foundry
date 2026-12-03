@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
+#include "FoundryGeometry.h"
 #include "OpticsModel.h"
 #include "FoundryTableView.generated.h"
 
@@ -60,5 +61,7 @@ private:
     optics::Cell Receiver{0, 0};
     TArray<FVector> BeamPoints;
     TArray<float> SegmentEnds;
+    Foundry::FMeshSection OuterBeam;
+    Foundry::FMeshSection CoreBeam;
     float PacketDistance = 0.0f;
 };

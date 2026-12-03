@@ -15,7 +15,6 @@ AFoundryGameMode::AFoundryGameMode()
 void AFoundryGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
 {
     Super::InitGame(MapName, Options, ErrorMessage);
-    // Entry is also used in standalone, where PIE does not supply a start marker.
     UWorld* World = GetWorld();
     if (!TActorIterator<APlayerStart>(World))
     {

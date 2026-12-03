@@ -5,7 +5,7 @@
 #include <limits>
 #include <set>
 #include <string>
-#include <tuple>
+#include <utility>
 
 using optics::Board;
 using optics::Cell;
@@ -18,8 +18,6 @@ void Require(bool condition, const std::string& message)
     if (!condition) throw std::runtime_error(message);
 }
 
-// Independent oracle: reflect a direction vector geometrically. The shipping
-// tracer instead uses direction tables, preallocated storage and visit stamps.
 std::vector<Cell> ReferenceTrace(const Board& board)
 {
     Cell source{};
@@ -41,12 +39,15 @@ std::vector<Cell> ReferenceTrace(const Board& board)
     constexpr Cell Headings[] = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } };
     auto ray = Headings[static_cast<int>(board.SourceDirection())];
     std::vector<Cell> path{ source };
-    std::set<std::tuple<int, int, int, int>> departed;
+    std::set<std::pair<int, int>> edges;
     Cell here = source;
-    while (departed.emplace(here.x, here.y, ray.x, ray.y).second)
+    for (;;)
     {
+        const int from = here.y * board.Width() + here.x;
         here = { here.x + ray.x, here.y + ray.y };
         if (here.x < 0 || here.y < 0 || here.x >= board.Width() || here.y >= board.Height()) break;
+        const int to = here.y * board.Width() + here.x;
+        Require(edges.emplace(std::min(from, to), std::max(from, to)).second, "Beam repeated a grid edge");
         path.push_back(here);
         const Tile tile = board.At(here);
         if (tile == Tile::Wall || tile == Tile::Receiver || tile == Tile::Emitter) break;
@@ -109,21 +110,15 @@ void CheckAllOrientations(int chamber)
     unsigned previous = 0;
     unsigned best = std::numeric_limits<unsigned>::max();
     const auto* pathStorage = board.Path().data();
+    unsigned repeatedMirrorCases = 0;
     for (unsigned i = 0; i < states; ++i)
     {
-        // Successive Gray-code states differ in one orientation. Exercising
-        // incremental updates also tests the fast path for off-beam mirrors.
         const unsigned gray = i ^ (i >> 1);
         if (i != 0)
         {
             const unsigned bit = gray ^ previous;
             const auto index = CountBits(bit - 1);
-            const Cell mirror = mirrors[index];
-            const auto& path = board.Path();
-            const bool onPath = std::find(path.begin(), path.end(), mirror) != path.end();
-            const auto revision = board.TraceRevision();
-            Require(board.Rotate(mirror), "Gray-code transition failed");
-            Require((board.TraceRevision() != revision) == onPath, "Incorrect route invalidation");
+            Require(board.Rotate(mirrors[index]), "Gray-code transition failed");
         }
         previous = gray;
         const auto expected = ReferenceTrace(board);
@@ -132,9 +127,52 @@ void CheckAllOrientations(int chamber)
         const bool solved = board.At(expected.back()) == Tile::Receiver;
         Require(solved == board.IsSolved(), "Receiver state mismatch");
         if (solved) best = std::min(best, CountBits(gray));
+        for (const Cell mirror : mirrors)
+        {
+            const auto hits = std::count(expected.begin(), expected.end(), mirror);
+            const auto revision = board.TraceRevision();
+            Require(board.Rotate(mirror), "Single-mirror transition failed");
+            Require((board.TraceRevision() != revision) == (hits != 0), "Incorrect route invalidation");
+            const auto next = ReferenceTrace(board);
+            Require(board.Path() == next, "Incremental route disagrees with full retrace");
+            Require(board.IsSolved() == (board.At(next.back()) == Tile::Receiver), "Stale receiver state");
+            Require(board.Rotate(mirror) && board.Path() == expected && board.IsSolved() == solved,
+                    "Undo after incremental retrace changed the original route");
+            if (hits > 1) ++repeatedMirrorCases;
+        }
     }
     Require(best == cases::Solution(chamber).size(), "Recorded solution is not shortest");
-    std::cout << board.Name() << " | " << states << " configurations | optimum " << best << " turns\n";
+    if (chamber != 0) Require(repeatedMirrorCases > 0, "Missing coverage for a twice-struck mirror");
+    std::cout << board.Name() << " | " << states << " configurations | " << states * mirrors.size()
+              << " single-mirror edits | optimum " << best << " turns\n";
+}
+
+void CheckReloads()
+{
+    Board reused;
+    for (const int chamber : { 0, 0, 2, 1, -1, 2, 3 })
+    {
+        Board fresh(chamber);
+        const auto* storage = reused.Path().data();
+        const bool fits = fresh.Path().capacity() <= reused.Path().capacity();
+        reused.Load(chamber);
+        if (fits) Require(reused.Path().data() == storage, "Reload discarded sufficient storage");
+        Require(reused.Width() == fresh.Width() && reused.Height() == fresh.Height(), "Stale dimensions");
+        Require(reused.Path() == fresh.Path() && reused.Moves() == 0 && !reused.IsSolved(), "Stale route");
+        for (int y = 0; y < fresh.Height(); ++y)
+            for (int x = 0; x < fresh.Width(); ++x)
+                Require(reused.At({ x, y }) == fresh.At({ x, y }), "Stale tile after reload");
+        for (const auto mirror : cases::Mirrors(fresh))
+        {
+            const auto revision = reused.TraceRevision();
+            const auto freshRevision = fresh.TraceRevision();
+            reused.Rotate(mirror);
+            fresh.Rotate(mirror);
+            Require(reused.Path() == fresh.Path(), "Reload produced a different subsequent route");
+            Require((reused.TraceRevision() != revision) == (fresh.TraceRevision() != freshRevision),
+                    "Reload retained stale mirror hits");
+        }
+    }
 }
 }
 
@@ -144,6 +182,7 @@ void RunChecks()
     const Board first;
     Require(Board(-1).Path() == first.Path() && Board(optics::LevelCount()).Path() == first.Path(),
             "Invalid chamber does not fall back to the first");
+    CheckReloads();
     for (int chamber = 0; chamber < optics::LevelCount(); ++chamber)
     {
         CheckInputs(chamber);

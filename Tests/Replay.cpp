@@ -6,21 +6,6 @@
 
 namespace
 {
-char Symbol(optics::Tile tile)
-{
-    using optics::Tile;
-    switch (tile)
-    {
-    case Tile::Empty: return '.';
-    case Tile::Wall: return '#';
-    case Tile::Emitter: return 'E';
-    case Tile::Receiver: return 'R';
-    case Tile::Slash: return '/';
-    case Tile::Backslash: return '\\';
-    }
-    throw std::runtime_error("Unknown tile");
-}
-
 void WriteCell(std::ostream& out, optics::Cell cell)
 {
     out << '[' << cell.x << ',' << cell.y << ']';
@@ -29,10 +14,11 @@ void WriteCell(std::ostream& out, optics::Cell cell)
 void WriteFrame(std::ostream& out, const optics::Board& board, const optics::Cell* rotated)
 {
     out << "{\"rows\":[";
+    std::string row(board.Width(), '.');
     for (int y = 0; y < board.Height(); ++y)
     {
-        std::string row;
-        for (int x = 0; x < board.Width(); ++x) row += Symbol(board.At({ x, y }));
+        for (int x = 0; x < board.Width(); ++x)
+            row[x] = static_cast<char>(board.At({ x, y }));
         if (y != 0) out << ',';
         out << std::quoted(row);
     }

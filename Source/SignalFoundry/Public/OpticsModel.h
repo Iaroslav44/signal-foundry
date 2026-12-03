@@ -5,8 +5,8 @@
 
 namespace optics
 {
-enum class Tile { Empty, Wall, Emitter, Receiver, Slash, Backslash };
-enum class Direction { Up, Right, Down, Left };
+enum class Tile : char { Empty = '.', Wall = '#', Emitter = 'E', Receiver = 'R', Slash = '/', Backslash = '\\' };
+enum class Direction : std::uint8_t { Up, Right, Down, Left };
 
 struct Cell
 {
@@ -24,45 +24,49 @@ struct Level
     int height;
     Direction sourceDirection;
     const char* const* rows;
+    int mirrors;
 };
 
 int LevelCount();
 
-// Logical coordinates start at the upper-left corner. No engine or rendering state.
 class Board
 {
 public:
-    // An out-of-range index opens the first chamber.
     explicit Board(int levelIndex = 0);
     Board(Board&&) noexcept = default;
     Board& operator=(Board&&) noexcept = default;
     Board(const Board&) = delete;
     Board& operator=(const Board&) = delete;
 
+    void Load(int levelIndex);
     int Width() const { return level->width; }
     int Height() const { return level->height; }
     const char* Name() const { return level->name; }
     Direction SourceDirection() const { return level->sourceDirection; }
     int Moves() const { return moves; }
     bool IsSolved() const { return solved; }
-    // Within one chamber, an off-path edit keeps the current route revision.
     std::uint32_t TraceRevision() const { return traceId; }
-    // Includes the source and the last reached cell, even when that cell is a wall.
     const std::vector<Cell>& Path() const { return path; }
 
-    // Outside cells are solid. Rotate returns true only when it changes a mirror.
     Tile At(Cell cell) const;
     bool Rotate(Cell cell);
 
 private:
     bool Contains(Cell cell) const;
-    void Trace();
+    void TraceFrom(Direction heading);
+
+    struct MirrorHit
+    {
+        int cellIndex;
+        int pathOffset;
+        Direction incoming;
+    };
 
     const Level* level;
-    Cell source{};
     std::vector<Tile> tiles;
     std::vector<Cell> path;
-    std::vector<std::uint32_t> lastVisit;
+    std::vector<int> firstHit;
+    std::vector<MirrorHit> hits;
     std::uint32_t traceId = 0;
     int moves = 0;
     bool solved = false;

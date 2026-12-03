@@ -18,6 +18,5 @@ private:
     FString StationTitle;
     FString StationCounter;
     FString RotationCounter;
-    FString Status;
-    FString Controls;
+    float CounterWidth = 0.0f;
 };

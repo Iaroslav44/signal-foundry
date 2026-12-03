@@ -3,15 +3,18 @@
 #include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/InputComponent.h"
-#include "Components/SceneComponent.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/World.h"
 #include "FoundryTableView.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
+#include "UnrealClient.h"
 
 AFoundryPawn::AFoundryPawn()
 {
     PrimaryActorTick.bCanEverTick = true;
-    RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Rig"));
+    Table = CreateDefaultSubobject<UFoundryTableView>(TEXT("Table"));
+    SetRootComponent(Table);
     Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
     Camera->SetupAttachment(RootComponent);
     Camera->ProjectionMode = ECameraProjectionMode::Orthographic;
@@ -21,9 +24,6 @@ AFoundryPawn::AFoundryPawn()
     Camera->SetRelativeLocationAndRotation(-Look.Vector() * 1800.0, Look);
     Camera->PostProcessSettings.bOverride_BloomIntensity = true;
     Camera->PostProcessSettings.BloomIntensity = 0.35f;
-
-    Table = CreateDefaultSubobject<UFoundryTableView>(TEXT("Table"));
-    Table->SetupAttachment(RootComponent);
 
     auto* KeyLight = CreateDefaultSubobject<UDirectionalLightComponent>(TEXT("KeyLight"));
     KeyLight->SetupAttachment(RootComponent);
@@ -45,7 +45,15 @@ void AFoundryPawn::BeginPlay()
 {
     Super::BeginPlay();
     Table->InitializeMeshes();
-    LoadStation(0);
+    ResizeHandle = FViewport::ViewportResizedEvent.AddWeakLambda(this,
+        [this](FViewport*, uint32) { FitCamera(); });
+    BuildStation();
+}
+
+void AFoundryPawn::EndPlay(const EEndPlayReason::Type Reason)
+{
+    FViewport::ViewportResizedEvent.Remove(ResizeHandle);
+    Super::EndPlay(Reason);
 }
 
 void AFoundryPawn::PawnClientRestart()
@@ -79,47 +87,44 @@ void AFoundryPawn::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::N, IE_Pressed, this, &AFoundryPawn::NextStation);
 }
 
-void AFoundryPawn::LoadStation(int32 Index)
+void AFoundryPawn::BuildStation()
 {
-    const bool bNewStation = Index != Station;
-    Station = Index;
-    Board = optics::Board(Station);
+    Table->Build(Board);
+    SelectFirstMirror();
+    FitCamera();
+}
+
+void AFoundryPawn::SelectFirstMirror()
+{
     Selection = {0, 0};
     for (optics::Cell Cell : Board.Path())
     {
-        if (Board.At(Cell) == optics::Tile::Slash || Board.At(Cell) == optics::Tile::Backslash)
+        const optics::Tile Tile = Board.At(Cell);
+        if (Tile == optics::Tile::Slash || Tile == optics::Tile::Backslash)
         {
             Selection = Cell;
             break;
         }
     }
-    if (bNewStation) Table->Build(Board);
-    else Table->ResetOptics(Board);
     Table->Select(Selection);
-    FitCamera();
 }
 
 void AFoundryPawn::FitCamera()
 {
-    auto* PC = Cast<APlayerController>(GetController());
-    if (!PC) return;
-    int32 W = 0, H = 0;
-    PC->GetViewportSize(W, H);
-    if (W <= 0 || H <= 0) return;
-    const float Aspect = static_cast<float>(W) / H;
-    // Leave space above and below the case for the station readout and input strip.
-    const float Width = FMath::Max(Board.Width() * 100.0f + 155.0f,
-        (Board.Height() * 100.0f + 165.0f) * Aspect / 0.78f);
-    if (!FMath::IsNearlyEqual(Camera->OrthoWidth, Width))
-    {
-        Camera->SetOrthoWidth(Width);
-    }
+    const UGameViewportClient* Client = GetWorld()->GetGameViewport();
+    if (!Client || !Client->Viewport) return;
+    const FIntPoint Size = Client->Viewport->GetSizeXY();
+    if (Size.X <= 0 || Size.Y <= 0) return;
+    const float Aspect = static_cast<float>(Size.X) / Size.Y;
+    Camera->SetOrthoWidth(FMath::Max(Board.Width() * 100.0f + 155.0f,
+        (Board.Height() * 100.0f + 165.0f) * Aspect / 0.78f));
+    bNeedsInitialCameraFit = false;
 }
 
 void AFoundryPawn::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
-    FitCamera();
+    if (bNeedsInitialCameraFit) FitCamera();
     Table->AnimatePacket(DeltaSeconds);
 }
 
@@ -148,23 +153,32 @@ void AFoundryPawn::Click()
 {
     const auto* PC = Cast<APlayerController>(GetController());
     FVector Origin, Ray;
-    if (!PC || !PC->DeprojectMousePositionToWorld(Origin, Ray) || FMath::IsNearlyZero(Ray.Z))
-        return;
+    if (!PC || !PC->DeprojectMousePositionToWorld(Origin, Ray)) return;
 
-    const FVector LocalOrigin = GetActorTransform().InverseTransformPosition(Origin);
-    const FVector LocalRay = GetActorTransform().InverseTransformVectorNoScale(Ray);
-    // Intersect the plane of the raised optics, then index directly into the lattice.
-    const FVector Point = LocalOrigin + LocalRay * ((22.0 - LocalOrigin.Z) / LocalRay.Z);
-    const optics::Cell Hit = Table->CellAtPoint(Point);
+    const FTransform& Transform = Table->GetComponentTransform();
+    const FVector LocalOrigin = Transform.InverseTransformPosition(Origin);
+    const FVector LocalRay = Transform.InverseTransformVector(Ray);
+    if (FMath::IsNearlyZero(LocalRay.Z)) return;
+    const double Distance = (22.0 - LocalOrigin.Z) / LocalRay.Z;
+    if (Distance < 0.0) return;
+    const optics::Cell Hit = Table->CellAtPoint(LocalOrigin + LocalRay * Distance);
     if (Hit.x < 0 || Hit.x >= Board.Width() || Hit.y < 0 || Hit.y >= Board.Height()) return;
     Selection = Hit;
     Table->Select(Selection);
     Rotate();
 }
 
-void AFoundryPawn::ResetStation() { LoadStation(Station); }
+void AFoundryPawn::ResetStation()
+{
+    Board.Load(Station);
+    Table->ResetOptics(Board);
+    SelectFirstMirror();
+}
 
 void AFoundryPawn::NextStation()
 {
-    if (Board.IsSolved()) LoadStation((Station + 1) % optics::LevelCount());
+    if (!Board.IsSolved()) return;
+    Station = (Station + 1) % optics::LevelCount();
+    Board.Load(Station);
+    BuildStation();
 }

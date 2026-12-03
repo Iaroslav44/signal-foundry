@@ -8,7 +8,6 @@
 #include "FoundryMaterials.h"
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
 #include "ProceduralMeshComponent.h"
 #include "StaticMeshAttributes.h"
@@ -33,13 +32,15 @@ struct FAssembly
     void Upload(UProceduralMeshComponent* Target,
         const TArray<TObjectPtr<UMaterialInstanceDynamic>>& Materials) const
     {
-        Target->ClearAllMeshSections();
+        int32 Slot = 0;
         for (int32 I = 0; I < FinishCount; ++I)
         {
             if (Sections[I].IsEmpty()) continue;
-            Sections[I].Upload(Target, I);
-            Target->SetMaterial(I, Materials[I]);
+            Sections[I].Upload(Target, Slot);
+            Target->SetMaterial(Slot, Materials[I]);
+            ++Slot;
         }
+        for (; Slot < Target->GetNumSections(); ++Slot) Target->ClearMeshSection(Slot);
     }
 };
 
@@ -61,7 +62,6 @@ void MakeBench(FAssembly& A, int32 Columns, int32 Rows)
             A.Sections[Ink].Plate(Bolt + FVector(0, 0, 2.2), {7, 1.5, 1}, 0.3, 35);
         }
     }
-    // Graduations are cut into the long rails at half-cell intervals.
     for (int32 I = 0; I <= Columns * 2; ++I)
     {
         const double RailY = I * Pitch / 2.0 - Y / 2.0;
@@ -143,12 +143,16 @@ void UFoundryTableView::InitializeMeshes()
     Packet = NewMesh(TEXT("TravellingPulse"), false);
     const FName SurfaceTint = Foundry::FindTint(Surface);
     const FName GlowTint = Foundry::FindTint(Emissive);
+    Materials.Reserve(FinishCount);
     for (int32 I = 0; I < FinishCount; ++I)
     {
         auto* Material = UMaterialInstanceDynamic::Create(I >= Amber ? Emissive.Get() : Surface.Get(), this);
         if (Material) Material->SetVectorParameterValue(I >= Amber ? GlowTint : SurfaceTint, Finishes[I]);
         Materials.Add(Material);
     }
+    Beam->SetMaterial(0, Materials[Amber]);
+    Beam->SetMaterial(1, Materials[WhiteHot]);
+    Beam->SetMaterial(2, Materials[Ice]);
     BuildBladeMesh();
 
     FAssembly Brackets;
@@ -179,7 +183,6 @@ void UFoundryTableView::InitializeMeshes()
 
 void UFoundryTableView::BuildBladeMesh()
 {
-    // Every rotating blade references this same immutable three-slot render mesh.
     FAssembly Blade;
     Blade.Sections[Nickel].Plate({0, 0, 28}, {76, 12, 12}, 3);
     Blade.Sections[Glass].Plate({0, 0, 35}, {66, 5, 3}, 1);
@@ -237,6 +240,9 @@ void UFoundryTableView::Build(const optics::Board& Board)
         }
     }
     Case.Upload(Housing, Materials);
+    Foundry::FMeshSection ReceiverLamp;
+    ReceiverLamp.Disc(Center(Receiver, 34), 14, 3);
+    ReceiverLamp.Upload(Beam, 2);
     while (BladePool.Num() < MirrorCells.Num())
     {
         auto* Blade = NewObject<UStaticMeshComponent>(GetOwner());
@@ -281,7 +287,6 @@ void UFoundryTableView::CacheBeam(const optics::Board& Board)
     const auto& Path = Board.Path();
     if (Path.size() < 2) return;
 
-    // Store only turns and endpoints. Animation walks the arc lengths of these runs.
     BeamPoints.Add(Center(Path.front(), BeamZ));
     for (size_t I = 1; I + 1 < Path.size(); ++I)
     {
@@ -306,22 +311,24 @@ void UFoundryTableView::CacheBeam(const optics::Board& Board)
 
 void UFoundryTableView::RefreshBeam(const optics::Board& Board)
 {
-    FAssembly Moving;
-    if (Board.IsSolved())
-    {
-        Moving.Sections[Ice].Disc(Center(Receiver, 34), 14, 3);
-    }
-
+    const int32 PreviousRuns = SegmentEnds.Num();
     CacheBeam(Board);
+    OuterBeam.Reset();
+    CoreBeam.Reset();
     for (int32 I = 1; I < BeamPoints.Num(); ++I)
     {
         const FVector Delta = BeamPoints[I] - BeamPoints[I - 1];
         const FVector Midpoint = (BeamPoints[I] + BeamPoints[I - 1]) * 0.5;
         const double Yaw = Delta.Rotation().Yaw;
-        Moving.Sections[Amber].Plate(Midpoint, {Delta.Size(), 5.2, 3}, 0.5, Yaw);
-        Moving.Sections[WhiteHot].Plate(Midpoint + FVector(0, 0, 2), {Delta.Size(), 1.4, 1.4}, 0.3, Yaw);
+        const double Length = Delta.GetAbsMax();
+        OuterBeam.Plate(Midpoint, {Length, 5.2, 3}, 0.5, Yaw);
+        CoreBeam.Plate(Midpoint + FVector(0, 0, 2), {Length, 1.4, 1.4}, 0.3, Yaw);
     }
-    Moving.Upload(Beam, Materials);
+    const bool bSameTopology = PreviousRuns > 0 && PreviousRuns == SegmentEnds.Num();
+    OuterBeam.Upload(Beam, 0, bSameTopology);
+    CoreBeam.Upload(Beam, 1, bSameTopology);
+    if (Beam->IsMeshSectionVisible(2) != Board.IsSolved())
+        Beam->SetMeshSectionVisible(2, Board.IsSolved());
     Packet->SetVisibility(!SegmentEnds.IsEmpty(), true);
     AnimatePacket(0.0f);
 }
@@ -331,8 +338,10 @@ void UFoundryTableView::Select(optics::Cell Cell) { Cursor->SetRelativeLocation(
 void UFoundryTableView::AnimatePacket(float DeltaSeconds)
 {
     if (SegmentEnds.IsEmpty()) return;
-    PacketDistance = FMath::Fmod(PacketDistance + DeltaSeconds * 285.0f, SegmentEnds.Last());
-    const int32 I = FMath::Min(Algo::UpperBound(SegmentEnds, PacketDistance), SegmentEnds.Num() - 1);
+    PacketDistance += DeltaSeconds * 285.0f;
+    if (PacketDistance >= SegmentEnds.Last())
+        PacketDistance = FMath::Fmod(PacketDistance, SegmentEnds.Last());
+    const int32 I = Algo::UpperBound(SegmentEnds, PacketDistance);
     const float Start = I == 0 ? 0.0f : SegmentEnds[I - 1];
     const float Alpha = (PacketDistance - Start) / (SegmentEnds[I] - Start);
     Packet->SetRelativeLocation(FMath::Lerp(BeamPoints[I], BeamPoints[I + 1], Alpha));

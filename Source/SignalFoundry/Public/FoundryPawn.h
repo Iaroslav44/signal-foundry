@@ -23,9 +23,11 @@ public:
 
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
-    void LoadStation(int32 Index);
+    void BuildStation();
+    void SelectFirstMirror();
     void FitCamera();
     void MoveSelection(int32 DeltaX, int32 DeltaY);
     void MoveUp();
@@ -45,5 +47,7 @@ private:
 
     optics::Board Board;
     optics::Cell Selection{0, 0};
-    int32 Station = INDEX_NONE;
+    int32 Station = 0;
+    FDelegateHandle ResizeHandle;
+    bool bNeedsInitialCameraFit = true;
 };

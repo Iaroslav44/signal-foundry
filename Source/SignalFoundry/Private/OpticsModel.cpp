@@ -1,6 +1,5 @@
 #include "OpticsModel.h"
 
-#include <algorithm>
 #include <limits>
 #include <string_view>
 
@@ -38,8 +37,12 @@ constexpr const char* Crosstalk[] = {
 template<std::size_t Height>
 constexpr Level MakeLevel(const char* name, const char* const (&rows)[Height])
 {
+    int mirrors = 0;
+    for (const char* row : rows)
+        for (const char symbol : std::string_view(row))
+            if (symbol == '/' || symbol == '\\') ++mirrors;
     return { name, static_cast<int>(std::string_view(rows[0]).size()), static_cast<int>(Height),
-             Direction::Right, rows };
+             Direction::Right, rows, mirrors };
 }
 
 constexpr Level Levels[] = {
@@ -71,27 +74,12 @@ constexpr bool ValidateLevels()
 }
 static_assert(ValidateLevels(), "Chambers need rectangular tile rows, one emitter and one receiver");
 
-Tile Decode(char symbol)
-{
-    switch (symbol)
-    {
-    case 'E': return Tile::Emitter;
-    case 'R': return Tile::Receiver;
-    case '/': return Tile::Slash;
-    case '\\': return Tile::Backslash;
-    case '#': return Tile::Wall;
-    default: return Tile::Empty;
-    }
-}
-
-Direction Reflect(Direction incoming, Tile tile)
+Direction ReflectAtMirror(Direction incoming, Tile mirror)
 {
     constexpr Direction SlashTurns[] = { Direction::Right, Direction::Up, Direction::Left, Direction::Down };
     constexpr Direction BackslashTurns[] = { Direction::Left, Direction::Down, Direction::Right, Direction::Up };
     const int index = static_cast<int>(incoming);
-    if (tile == Tile::Slash) return SlashTurns[index];
-    if (tile == Tile::Backslash) return BackslashTurns[index];
-    return incoming;
+    return mirror == Tile::Slash ? SlashTurns[index] : BackslashTurns[index];
 }
 }
 
@@ -101,22 +89,38 @@ int LevelCount()
 }
 
 Board::Board(int levelIndex)
-    : level(&Levels[levelIndex >= 0 && levelIndex < LevelCount() ? levelIndex : 0])
 {
-    tiles.reserve(Width() * Height());
+    Load(levelIndex);
+}
+
+void Board::Load(int levelIndex)
+{
+    const auto& next = Levels[levelIndex >= 0 && levelIndex < LevelCount() ? levelIndex : 0];
+    const int area = next.width * next.height;
+    const int edges = (next.width - 1) * next.height + next.width * (next.height - 1);
+    path.reserve(edges + 1);
+    tiles.reserve(area);
+    firstHit.reserve(area);
+    hits.reserve(next.mirrors);
+
+    level = &next;
+    moves = 0;
+    tiles.clear();
+    firstHit.assign(area, -1);
+    hits.clear();
+    Cell source{};
     for (int y = 0; y < Height(); ++y)
     {
         for (int x = 0; x < Width(); ++x)
         {
-            const Tile tile = Decode(level->rows[y][x]);
+            const Tile tile = static_cast<Tile>(level->rows[y][x]);
             tiles.push_back(tile);
             if (tile == Tile::Emitter) source = { x, y };
         }
     }
-    // A trace can visit at most four outgoing headings per cell, plus its final hit.
-    path.reserve(4 * tiles.size() + 1);
-    lastVisit.resize(4 * tiles.size(), 0);
-    Trace();
+    path.clear();
+    path.push_back(source);
+    TraceFrom(SourceDirection());
 }
 
 bool Board::Contains(Cell cell) const
@@ -136,46 +140,45 @@ bool Board::Rotate(Cell cell)
     const int index = cell.y * Width() + cell.x;
     tiles[index] = tile == Tile::Slash ? Tile::Backslash : Tile::Slash;
     if (moves < (std::numeric_limits<int>::max)()) ++moves;
-    // A mirror outside the current path cannot change any heading on it.
-    const auto first = lastVisit.begin() + index * 4;
-    if (std::find(first, first + 4, traceId) != first + 4) Trace();
+    const int cut = firstHit[index];
+    if (cut < 0) return true;
+
+    const MirrorHit pivot = hits[cut];
+    for (std::size_t i = cut + 1; i < hits.size(); ++i) firstHit[hits[i].cellIndex] = -1;
+    hits.resize(cut + 1);
+    path.resize(pivot.pathOffset + 1);
+    TraceFrom(ReflectAtMirror(pivot.incoming, tiles[index]));
     return true;
 }
 
-void Board::Trace()
+void Board::TraceFrom(Direction heading)
 {
     constexpr Cell Steps[] = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } };
-    // Stamp only visited headings. A crossing on a different heading is valid.
-    if (++traceId == 0)
-    {
-        std::fill(lastVisit.begin(), lastVisit.end(), 0);
-        ++traceId;
-    }
-    Cell cell = source;
-    Direction heading = SourceDirection();
+    ++traceId;
+    Cell cell = path.back();
     solved = false;
-    path.clear();
-    path.push_back(cell);
 
     for (;;)
     {
-        const int index = static_cast<int>(heading);
-        auto& last = lastVisit[(cell.y * Width() + cell.x) * 4 + index];
-        if (last == traceId) return;
-        last = traceId;
-
-        const Cell step = Steps[index];
+        const Cell step = Steps[static_cast<int>(heading)];
         cell = { cell.x + step.x, cell.y + step.y };
         if (!Contains(cell)) return;
         path.push_back(cell);
-        const Tile tile = tiles[cell.y * Width() + cell.x];
-        if (tile == Tile::Receiver)
+        const int index = cell.y * Width() + cell.x;
+        const Tile tile = tiles[index];
+        if (tile == Tile::Empty) continue;
+        if (tile == Tile::Slash || tile == Tile::Backslash)
         {
-            solved = true;
-            return;
+            if (firstHit[index] < 0)
+            {
+                firstHit[index] = static_cast<int>(hits.size());
+                hits.push_back({ index, static_cast<int>(path.size() - 1), heading });
+            }
+            heading = ReflectAtMirror(heading, tile);
+            continue;
         }
-        if (tile == Tile::Wall || tile == Tile::Emitter) return;
-        heading = Reflect(heading, tile);
+        solved = tile == Tile::Receiver;
+        return;
     }
 }
 }

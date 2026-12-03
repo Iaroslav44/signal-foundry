@@ -9,12 +9,17 @@
 
 namespace
 {
-// One traversal of a cyclic Gray code, including the closing transition.
+constexpr unsigned MaxMirrors = 20;
+constexpr unsigned Rotations = 1u << MaxMirrors;
+
 std::vector<optics::Cell> TurnCycle(const optics::Board& board)
 {
     const auto mirrors = cases::Mirrors(board);
+    if (mirrors.empty() || mirrors.size() > MaxMirrors)
+        throw std::runtime_error("The benchmark needs between 1 and 20 mirrors per chamber");
     const unsigned states = 1u << static_cast<unsigned>(mirrors.size());
     std::vector<optics::Cell> turns;
+    turns.reserve(states);
     for (unsigned i = 0; i < states; ++i)
     {
         const unsigned next = (i + 1) % states;
@@ -30,7 +35,6 @@ std::vector<optics::Cell> TurnCycle(const optics::Board& board)
 void RunBenchmark()
 {
     using Clock = std::chrono::steady_clock;
-    constexpr int Rotations = 1 << 20;
     std::cout << "Model only | " << Rotations << " rotations per sample | 9 measured samples\n";
     for (int chamber = 0; chamber < optics::LevelCount(); ++chamber)
     {
@@ -39,10 +43,8 @@ void RunBenchmark()
         const auto cyclesPerSample = Rotations / cycle.size();
         std::array<double, 9> samples{};
         std::uint64_t checksum = 0;
-        for (int sample = -1; sample < static_cast<int>(samples.size()); ++sample)
+        const auto runBatch = [&]()
         {
-            // Sample -1 warms the code and data before any timings are retained.
-            const auto start = Clock::now();
             for (std::size_t pass = 0; pass < cyclesPerSample; ++pass)
             {
                 for (const auto cell : cycle)
@@ -51,8 +53,13 @@ void RunBenchmark()
                     checksum += board.Path().size();
                 }
             }
-            const auto elapsed = std::chrono::duration<double, std::nano>(Clock::now() - start).count();
-            if (sample >= 0) samples[sample] = elapsed / Rotations;
+        };
+        runBatch();
+        for (double& sample : samples)
+        {
+            const auto start = Clock::now();
+            runBatch();
+            sample = std::chrono::duration<double, std::nano>(Clock::now() - start).count() / Rotations;
         }
         std::sort(samples.begin(), samples.end());
         std::cout << board.Name() << " | " << std::fixed << std::setprecision(1)

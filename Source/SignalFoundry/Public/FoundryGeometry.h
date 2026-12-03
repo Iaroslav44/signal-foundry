@@ -7,12 +7,12 @@ struct FMeshDescription;
 
 namespace Foundry
 {
-// Convex machined parts. Faces duplicate their vertices to retain flat bevel normals.
-struct FMeshSection
+struct SIGNALFOUNDRY_API FMeshSection
 {
     void Plate(FVector Center, FVector Size, double Corner = 2.0, double Yaw = 0.0);
     void Disc(FVector Center, double Radius, double Height, int32 Sides = 24);
-    void Upload(UProceduralMeshComponent* Mesh, int32 Index) const;
+    void Reset();
+    void Upload(UProceduralMeshComponent* Mesh, int32 Index, bool bSameTopology = false) const;
     void AppendTo(FMeshDescription& Mesh, FName Slot) const;
     bool IsEmpty() const { return Vertices.IsEmpty(); }
 

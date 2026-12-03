@@ -32,6 +32,7 @@ int main(int argc, char** argv)
                 || chamber < 1 || chamber > optics::LevelCount())
                 throw std::runtime_error("Expected a chamber number from 1 to 3");
             WriteReplay(std::cout, chamber - 1);
+            if (!std::cout.flush()) throw std::runtime_error("Could not write replay to standard output");
             return 0;
         }
         std::cerr << "Usage: optics_lab [--test | --benchmark | --replay 1|2|3]\n";
