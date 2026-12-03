@@ -113,7 +113,7 @@ void FMeshSection::AppendTo(FMeshDescription& Mesh, FName Slot) const
         const FVertexInstanceID Triangle[] = {
             Corners[Indices[I]], Corners[Indices[I + 1]], Corners[Indices[I + 2]]
         };
-        Mesh.CreateTriangle(Group, Triangle);
+        Mesh.CreateTriangle(Group, Triangle, nullptr);
     }
 }
 }

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Materials/MaterialInterface.h"
-#include "Materials/MaterialParameters.h"
+#include "MaterialTypes.h"
 
 namespace Foundry
 {
@@ -18,7 +18,7 @@ inline FName FindTint(const UMaterialInterface* Material)
     {
         if (Parameter.Name == TEXT("Color")) return Parameter.Name;
     }
-    // Some engine distributions rename the tint on a single-parameter parent.
+    // A single vector parameter is unambiguous even if its name differs.
     return Parameters.Num() == 1 ? Parameters[0].Name : NAME_None;
 }
 }
